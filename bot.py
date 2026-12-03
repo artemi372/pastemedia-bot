@@ -271,7 +271,14 @@ kit = BotKit(
     cfg,
     db,
     menu=["start", "help", "settings", "language", "privacy"],
-    group_menu=["settings", "cleanup", "language", "help", "privacy"],
+    group_menu=[
+        "settings",
+        "cleanup",
+        "retry",
+        "language",
+        "help",
+        "privacy",
+    ],
     dev_menu=["bans"],
     commands={"start", "help", "settings", "cleanup", "appeal", "terms"}
     | set(ADMIN_COMMANDS),
@@ -2637,15 +2644,44 @@ async def on_group_link(msg: Message, bot: Bot):
     on the link and the "sending video..." status show that the bot
     works.
     """
+    await process_group_link(bot, msg)
+
+
+async def process_group_link(
+    bot: Bot, msg: Message, quiet: bool = False
+) -> str:
+    """Send the media of a group link message; return how it went.
+
+    "ok" (sent, or pointed to the same video sent earlier), "failed"
+    or "skipped" (an announcement, a banned sender). The link and its
+    outcome are logged for /retry. With quiet=True a failure gets only
+    the reaction: /retry reports it itself.
+    """
     url = find_link(msg.text)
     user_id = msg.from_user.id if msg.from_user else None
     if looks_like_announcement(msg, url):
         log.info("group %s: link in a long text, skipped", msg.chat.id)
-        return
+        return "skipped"
     if ban_of(msg.from_user):
         # Silently: a ban is nobody else's business.
         log.info("group %s: link from banned %s", msg.chat.id, user_id)
-        return
+        return "skipped"
+    db.link_log(msg, "working")
+    try:
+        ok = await _send_group_link(bot, msg, url, quiet)
+    except BaseException:
+        # Cancelled (a restart): /retry treats it as a failure.
+        db.link_status(msg.chat.id, msg.message_id, "failed")
+        raise
+    db.link_status(msg.chat.id, msg.message_id, "ok" if ok else "failed")
+    return "ok" if ok else "failed"
+
+
+async def _send_group_link(
+    bot: Bot, msg: Message, url: str, quiet: bool
+) -> bool:
+    """Do the work of process_group_link; True if the media is there."""
+    user_id = msg.from_user.id if msg.from_user else None
     mode = cleanup_mode(msg.chat.id)
     lang = lang_of(msg.chat.id, msg.from_user)
     log.info(
@@ -2661,7 +2697,7 @@ async def on_group_link(msg: Message, bot: Bot):
     key = f"{thread or 0}:" + await offload(media_key, url)
     earlier = db.earlier_post(msg.chat.id, key)
     if earlier and await point_to_earlier(bot, msg, earlier, mode, lang):
-        return
+        return True
     await react(bot, msg, "working")
     try:
         async with ChatActionSender.upload_video(
@@ -2684,16 +2720,21 @@ async def on_group_link(msg: Message, bot: Bot):
         log_failure(url, e)
         # The original stays on failure, so the link isn't lost.
         await react(bot, msg, failure_reaction(e))
-        if not isinstance(e, NotVideoError) and not quiet_failure(e):
+        if (
+            not quiet
+            and not isinstance(e, NotVideoError)
+            and not quiet_failure(e)
+        ):
             # A stream or an account only gets the reaction: in a
             # group nobody needs a message about it.
-            kit.autodelete(await msg.reply(error_text(lang, e)), TTL_SHORT)
-        return
+            with contextlib.suppress(TelegramBadRequest):
+                kit.autodelete(await msg.reply(error_text(lang, e)), TTL_SHORT)
+        return False
     if sent_id is not None:
         db.remember_post(msg.chat.id, key, sent_id)
     if mode == "keep":
         await react(bot, msg, None)
-        return
+        return True
     # The media is sent, so the original message can go. Without the
     # "Delete messages" right this fails, and the message just stays.
     try:
@@ -2702,6 +2743,7 @@ async def on_group_link(msg: Message, bot: Bot):
     except Exception as e:
         log.warning("couldn't delete the link message: %s", e)
         await react(bot, msg, None)
+    return True
 
 
 @router.message(
@@ -2721,6 +2763,127 @@ async def on_group_not_video(msg: Message, bot: Bot):
         return
     log.info("group %s: %s link, not a video", msg.chat.id, kind)
     await react(bot, msg, kind)
+
+
+@router.message(
+    F.text.regexp(PLATFORM_URL_RE, mode="search"),
+    ~F.text.startswith("/"),
+    group,
+    F.via_bot.is_(None),
+)
+async def on_group_unknown_link(msg: Message):
+    """Remember a TikTok/YouTube/Instagram link the bot can't read yet.
+
+    Platforms keep inventing new link formats (instagram.com/share/...
+    was one). Such links get no answer, but they are logged, so /retry
+    can pick them up once the bot learns the format.
+    """
+    link = PLATFORM_URL_RE.search(msg.text or "").group(0).rstrip(TRAILING)
+    if looks_like_announcement(msg, link) or ban_of(msg.from_user):
+        return
+    log.info("group %s: unsupported link: %s", msg.chat.id, link)
+    db.link_log(msg, "unsupported")
+
+
+# How many latest links /retry checks, and how often a group may use it.
+RETRY_LINKS = 3
+RETRY_COOLDOWN = 60
+# A link still "working" after this long was cut off (by a restart).
+RETRY_STALE = 10 * 60
+retry_used: dict[int, float] = {}
+
+
+def stored_message(bot: Bot, chat, row: dict) -> Message:
+    """Rebuild a logged link message so it can be handled again.
+
+    Only what the link handling reads is restored: who sent it, the
+    text and the topic. Replies, reactions and deletion work by its id.
+    """
+    user = None
+    if row["user_id"]:
+        first, _, last = (row["full_name"] or str(row["user_id"])).partition(
+            " "
+        )
+        user = User(
+            id=row["user_id"],
+            is_bot=False,
+            first_name=first or str(row["user_id"]),
+            last_name=last or None,
+            username=row["username"],
+        )
+    return Message(
+        message_id=row["message_id"],
+        date=row["at"],
+        chat=chat,
+        from_user=user,
+        text=row["text"],
+        message_thread_id=row["thread_id"] or None,
+        is_topic_message=bool(row["thread_id"]) or None,
+    ).as_(bot)
+
+
+@router.message(Command("retry"), group)
+async def on_retry(msg: Message, bot: Bot):
+    """Check the latest links of the group (topic); resend failed ones.
+
+    Links that failed, were cut off by a restart, or that the bot
+    couldn't read then but can now are handled again, oldest first.
+    """
+    lang = lang_of(msg.chat.id, msg.from_user)
+    if ban_of(msg.from_user):
+        return
+    wait = RETRY_COOLDOWN - (time.time() - retry_used.get(msg.chat.id, 0))
+    if wait > 0:
+        await reply(msg, t(lang, "retry.wait", sec=int(wait) + 1), TTL_SHORT)
+        return
+    thread = msg.message_thread_id if msg.is_topic_message else 0
+    rows = db.last_links(msg.chat.id, thread or 0, RETRY_LINKS)
+    if not rows:
+        await reply(msg, t(lang, "retry.none"), TTL_MEDIUM)
+        return
+    retry_used[msg.chat.id] = time.time()
+    lines = []
+    for row in rows:
+        link = find_link(row["text"])
+        stale = time.time() - row["updated_at"] > RETRY_STALE
+        if row["status"] == "ok":
+            result = "ok"
+        elif row["status"] == "working" and not stale:
+            result = "working"
+        elif not link:
+            result = "unsupported"
+        else:
+            old = stored_message(bot, msg.chat, row)
+            log.info(
+                "group %s: /retry message %s (%s)",
+                msg.chat.id,
+                row["message_id"],
+                row["status"],
+            )
+            try:
+                done = await process_group_link(bot, old, quiet=True)
+            except Exception as e:
+                log_failure(link, e)
+                done = "failed"
+            result = {"ok": "resent", "skipped": "skipped"}.get(done, "failed")
+        shown = link or (PLATFORM_URL_RE.search(row["text"] or "") or [""])[
+            0
+        ].rstrip(TRAILING)
+        lines.append(
+            t(lang, f"retry.{result}", link=html.escape(short_link(shown)))
+        )
+    await reply(
+        msg,
+        t(lang, "retry.header", n=len(rows)) + "\n" + "\n".join(lines),
+        TTL_MEDIUM,
+        link_preview_options=LinkPreviewOptions(is_disabled=True),
+    )
+
+
+def short_link(url: str, limit: int = 45) -> str:
+    """Shorten a link for a list: no scheme, at most limit chars."""
+    url = re.sub(r"^https?://(www\.)?", "", url)
+    return url if len(url) <= limit else url[: limit - 1] + "…"
 
 
 async def point_to_earlier(
