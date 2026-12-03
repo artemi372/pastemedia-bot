@@ -697,13 +697,14 @@ def _pick_clean_format(info: dict) -> dict:
     return max(fmts, key=score)
 
 
-def _http(platform: str = "tiktok") -> httpx.Client:
+def _http(platform: str = "tiktok", with_cookies: bool = True) -> httpx.Client:
     """Create an HTTP client that looks like a regular browser.
 
-    cookies/<platform>.txt, if present, is sent too.
+    cookies/<platform>.txt, if present, is sent too (unless
+    with_cookies is False).
     """
     cookies = None
-    cookiefile = cookies_for(platform)
+    cookiefile = cookies_for(platform) if with_cookies else None
     if cookiefile:
         jar = http.cookiejar.MozillaCookieJar(cookiefile)
         try:
@@ -805,6 +806,14 @@ def resolve_url(url: str) -> str:
         platform = platform_of(url)
         with _http(platform) as c:
             full = str(c.get(url).url)
+        if platform == "instagram" and post_id(platform, full) is None:
+            # The cookie account got a consent or login wall instead of
+            # the post (e.g. the EU "pay or consent" screen): an
+            # anonymous visitor is often redirected straight to it.
+            with _http(platform, with_cookies=False) as c:
+                anon = str(c.get(url).url)
+            if post_id(platform, anon):
+                full = anon
         if not on_platform(full, platform):
             raise OffsiteError(f"{url} leads to {urlsplit(full).hostname}")
         kind = not_video_kind(full)
@@ -839,6 +848,9 @@ NOT_ACCOUNTS = {
         "directory",
         "emails",
         "session",
+        # Walls Instagram shows instead of a post.
+        "consent",
+        "share",
     },
 }
 
