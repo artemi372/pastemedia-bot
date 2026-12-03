@@ -219,10 +219,13 @@ PLATFORM_PATTERNS = {
     # Only Shorts: regular YouTube videos rarely fit into 50 MB.
     "youtube": r"https?://(?:www\.|m\.)?youtube\.com/shorts/[\w-]+\S*",
     # Reels and video posts. Links may include the username:
-    # instagram.com/<user>/reel/<id>
+    # instagram.com/<user>/reel/<id>. The app's "Share" button now gives
+    # short links instagram.com/share/<code> (also /share/reel/<code>
+    # and /share/p/<code>) that only redirect to the post.
     "instagram": (
         r"https?://(?:www\.)?instagram\.com/"
-        r"(?:[\w.]+/)?(?:reels?|p)/[\w-]+\S*"
+        r"(?:(?:[\w.]+/)?(?:reels?|p)/[\w-]+"
+        r"|share/(?:(?:reels?|p)/)?[\w-]+)\S*"
     ),
 }
 # The site of each platform: a short link must lead there, and links to
@@ -759,7 +762,34 @@ def is_direct(url: str) -> bool:
         ) and bool(
             re.fullmatch(r"/@[\w.-]+/(?:video|photo)/\d+/?", parts.path)
         )
+    if platform == "instagram":
+        return not is_instagram_share(url)
     return True
+
+
+def is_instagram_share(url: str) -> bool:
+    """Check whether a link is an Instagram share short link.
+
+    instagram.com/share/<code> doesn't name the post: only the redirect
+    shows whether it is a Reel or a post (/p/) and its real code.
+    """
+    try:
+        path = urlsplit(url).path
+    except ValueError:
+        return False
+    return path.lower().startswith("/share/")
+
+
+def full_link(url: str) -> str:
+    """Return the link with an Instagram share link resolved.
+
+    If Instagram doesn't redirect (a login page instead of the post),
+    the share link itself is kept: yt-dlp may still manage it.
+    """
+    if platform_of(url) != "instagram" or not is_instagram_share(url):
+        return url
+    full = resolve_url(url)
+    return full if post_id("instagram", full) else url
 
 
 def resolve_url(url: str) -> str:
@@ -889,7 +919,9 @@ def is_instagram_post(url: str) -> bool:
     Posts can be carousels of photos and videos; Reels are single
     videos and go through yt-dlp like YouTube Shorts.
     """
-    return platform_of(url) == "instagram" and "/p/" in url
+    if platform_of(url) != "instagram":
+        return False
+    return "/p/" in urlsplit(full_link(url)).path
 
 
 def is_album(url: str) -> bool:
@@ -1286,6 +1318,7 @@ def download_instagram_single(url: str, outdir: str) -> tuple[str, dict]:
 
 def download_album(url: str, outdir: str) -> list[tuple[str, str]]:
     """Download the items of an album link as a list of (kind, path)."""
+    url = full_link(url)
     if is_instagram_post(url):
         return download_instagram_post(url, outdir)
     return [("photo", p) for p in download_slideshow_images(url, outdir)]
@@ -1299,6 +1332,7 @@ def download(url: str, outdir: str) -> tuple[str, dict]:
     platform = platform_of(url)
     if platform == "tiktok":
         return download_tiktok(url, outdir)
+    url = full_link(url)
     if is_instagram_post(url):
         return download_instagram_single(url, outdir)
     if platform == "instagram":
