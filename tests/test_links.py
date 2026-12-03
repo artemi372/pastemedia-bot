@@ -48,3 +48,12 @@ def test_regular_instagram_links_unchanged():
     assert bot.full_link("https://www.instagram.com/p/ABC/").endswith(
         "/p/ABC/"
     )
+
+
+def test_consent_page_is_not_a_profile():
+    """Instagram's consent wall must not be taken for an account."""
+    url = (
+        "https://www.instagram.com/consent/?flow=ad_free_subscription"
+        "&source=ad_free_subscription_blocking_flow"
+    )
+    assert bot.not_video_kind(url) is None
