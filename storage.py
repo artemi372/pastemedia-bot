@@ -14,6 +14,8 @@ from botkit's KitStore. The bot's own tables:
    author can ban whoever downloads forbidden content.
 6. warnings: rules a user broke (/warn); WARN_LIMIT of them is a ban.
    They expire after WARN_MAX_AGE unless the user is banned.
+7. group_links: the latest links posted in each group and how they
+   went, for /retry (a bot can't read a group's history itself).
 
 Before botkit this lived in state.json and media_cache.json; they are
 imported once and kept as *.imported.
@@ -38,6 +40,8 @@ RECENT_LIMIT = 50
 RECENT_MAX_AGE = 7 * 24 * 60 * 60
 # Who requested an upload is kept this long.
 UPLOADS_MAX_AGE = 7 * 24 * 60 * 60
+# Links remembered per group for /retry; the oldest are dropped.
+GROUP_LINKS_LIMIT = 30
 # A warning expires after this long, unless it led to a ban (the ban
 # message lists it; /unban clears it).
 WARN_MAX_AGE = 90 * 24 * 60 * 60
@@ -84,6 +88,19 @@ CREATE TABLE IF NOT EXISTS warnings (
     at         INTEGER
 );
 CREATE INDEX IF NOT EXISTS warnings_user ON warnings (user_id);
+CREATE TABLE IF NOT EXISTS group_links (
+    chat_id    INTEGER,
+    message_id INTEGER,           -- the message with the link
+    thread_id  INTEGER,           -- forum topic, 0 if none
+    user_id    INTEGER,
+    username   TEXT,
+    full_name  TEXT,
+    text       TEXT,              -- the message text (for the caption)
+    status     TEXT,              -- working, ok, failed, unsupported
+    at         INTEGER,           -- when the link was posted
+    updated_at INTEGER,           -- when the status last changed
+    PRIMARY KEY (chat_id, message_id)
+);
 """
 
 
@@ -148,11 +165,68 @@ class Storage(KitStore):
         )
         self.db.commit()
 
+    # ── Links posted in groups (for /retry) ──
+    def link_log(self, msg, status: str) -> None:
+        """Remember a link message of a group with its status."""
+        user = msg.from_user
+        now = int(time.time())
+        thread = msg.message_thread_id if msg.is_topic_message else 0
+        self.db.execute(
+            "INSERT INTO group_links VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (chat_id, message_id) DO UPDATE SET "
+            "status=excluded.status, updated_at=excluded.updated_at",
+            (
+                msg.chat.id,
+                msg.message_id,
+                thread or 0,
+                user.id if user else None,
+                user.username if user else None,
+                user.full_name if user else None,
+                (msg.text or "")[:4096],
+                status,
+                int(msg.date.timestamp()) if msg.date else now,
+                now,
+            ),
+        )
+        self.db.execute(
+            "DELETE FROM group_links WHERE chat_id=? AND message_id NOT IN ("
+            "SELECT message_id FROM group_links WHERE chat_id=? "
+            "ORDER BY message_id DESC LIMIT ?)",
+            (msg.chat.id, msg.chat.id, GROUP_LINKS_LIMIT),
+        )
+        self.db.commit()
+
+    def link_status(self, chat_id: int, message_id: int, status: str) -> None:
+        """Change the status of a remembered link message."""
+        self.db.execute(
+            "UPDATE group_links SET status=?, updated_at=? "
+            "WHERE chat_id=? AND message_id=?",
+            (status, int(time.time()), chat_id, message_id),
+        )
+        self.db.commit()
+
+    def last_links(
+        self, chat_id: int, thread_id: int, limit: int = 3
+    ) -> list[dict]:
+        """Return the latest link messages of a topic, oldest first.
+
+        thread_id 0 means the whole group without topics (or the
+        General topic of a forum).
+        """
+        rows = self.db.execute(
+            "SELECT * FROM group_links WHERE chat_id=? AND thread_id=? "
+            "ORDER BY message_id DESC LIMIT ?",
+            (chat_id, thread_id, limit),
+        ).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
     def move_recent(self, old_id: int, new_id: int) -> None:
         """Move the recent videos after a group became a supergroup.
 
         botkit moves the chat itself and its settings (/cleanup too).
         """
+        # Messages of the old group can't be replied to any more.
+        self.db.execute("DELETE FROM group_links WHERE chat_id=?", (old_id,))
         self.db.execute(
             "UPDATE OR IGNORE recent SET chat_id=? WHERE chat_id=?",
             (new_id, old_id),

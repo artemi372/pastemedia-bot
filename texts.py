@@ -236,6 +236,19 @@ TEXTS: dict[str, dict[str, str]] = {
         ),
         "legal.contact": "\nQuestions, data or copy removal: {tg}",
         "menu.group.cleanup": "What to do with link messages (admins)",
+        "menu.group.retry": "Resend the last links that failed",
+        "retry.none": (
+            "I have no links from this chat to check yet (I only remember "
+            "links posted since /retry appeared)."
+        ),
+        "retry.wait": "⏳ /retry was just used, try again in {sec} s.",
+        "retry.header": "🔁 The last {n} links:",
+        "retry.ok": "✅ {link} — already delivered",
+        "retry.resent": "🔄 {link} — sent now",
+        "retry.failed": "❌ {link} — failed again",
+        "retry.working": "⏳ {link} — still downloading",
+        "retry.unsupported": "🤷 {link} — I can't read this link yet",
+        "retry.skipped": "➖ {link} — skipped",
         "help": (
             "<b>How to use</b>\n"
             "• Private chat: send me a link, I reply with the video\n"
@@ -251,6 +264,8 @@ TEXTS: dict[str, dict[str, str]] = {
             "/language — in private: your language (everyone); in groups: "
             "the group language (admins)\n"
             "/cleanup — what to do with link messages in the group (admins)\n"
+            "/retry — check the last 3 links here and resend failed ones "
+            "(everyone)\n"
             "/privacy, /terms — privacy policy and terms of use (everyone)"
         ),
         "choose_cleanup": (
@@ -467,6 +482,21 @@ TEXTS: dict[str, dict[str, str]] = {
         ),
         "legal.contact": "\nВопросы, удаление данных или копий: {tg}",
         "menu.group.cleanup": "Что делать с сообщениями-ссылками (админы)",
+        "menu.group.retry": "Переотправить последние неудачные ссылки",
+        "retry.none": (
+            "Пока нечего проверять: я помню только ссылки, присланные "
+            "после появления /retry."
+        ),
+        "retry.wait": (
+            "⏳ /retry только что запускали, попробуй через {sec} с."
+        ),
+        "retry.header": "🔁 Последние ссылки ({n}):",
+        "retry.ok": "✅ {link} — уже дошло",
+        "retry.resent": "🔄 {link} — отправил заново",
+        "retry.failed": "❌ {link} — снова не получилось",
+        "retry.working": "⏳ {link} — ещё качается",
+        "retry.unsupported": "🤷 {link} — такую ссылку я пока не понимаю",
+        "retry.skipped": "➖ {link} — пропустил",
         "help": (
             "<b>Как пользоваться</b>\n"
             "• В личке: пришли ссылку, я отвечу видео\n"
@@ -483,6 +513,8 @@ TEXTS: dict[str, dict[str, str]] = {
             "/language — в личке: твой язык (всем); в группе: язык группы "
             "(админам)\n"
             "/cleanup — что делать с сообщениями-ссылками в группе (админам)\n"
+            "/retry — проверить последние 3 ссылки и переотправить "
+            "неудачные (всем)\n"
             "/privacy, /terms — конфиденциальность и правила (всем)"
         ),
         "choose_cleanup": (
@@ -703,6 +735,19 @@ TEXTS: dict[str, dict[str, str]] = {
         ),
         "legal.contact": "\nKüsimused, andmete või koopiate kustutamine: {tg}",
         "menu.group.cleanup": "Mida teha linkidega sõnumitega (adminid)",
+        "menu.group.retry": "Saada viimased ebaõnnestunud lingid uuesti",
+        "retry.none": (
+            "Siin pole veel midagi kontrollida: mäletan ainult linke, mis "
+            "saadeti pärast /retry lisamist."
+        ),
+        "retry.wait": "⏳ /retry just käivitati, proovi {sec} s pärast.",
+        "retry.header": "🔁 Viimased lingid ({n}):",
+        "retry.ok": "✅ {link} — juba kohal",
+        "retry.resent": "🔄 {link} — saatsin uuesti",
+        "retry.failed": "❌ {link} — jälle ei õnnestunud",
+        "retry.working": "⏳ {link} — alles laeb",
+        "retry.unsupported": "🤷 {link} — sellist linki ma veel ei mõista",
+        "retry.skipped": "➖ {link} — jätsin vahele",
         "help": (
             "<b>Kuidas kasutada</b>\n"
             "• Privaatselt: saada mulle link, vastan videoga\n"
@@ -718,6 +763,8 @@ TEXTS: dict[str, dict[str, str]] = {
             "/language — privaatselt: sinu keel (kõik); grupis: grupi keel "
             "(adminid)\n"
             "/cleanup — mida teha linkidega sõnumitega grupis (adminid)\n"
+            "/retry — kontrolli viimast 3 linki ja saada ebaõnnestunud "
+            "uuesti (kõik)\n"
             "/privacy, /terms — privaatsus ja kasutustingimused (kõik)"
         ),
         "choose_cleanup": "Mida teha lingiga sõnumiga, kui video on saadetud?",
